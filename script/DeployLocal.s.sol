@@ -97,7 +97,6 @@ contract DeployLocal is Script {
             hooks: IHooks(address(hook))
         });
 
-        hook.configure(key, undefined);
         router.initialize(key, SQRT_PRICE_1_1);
 
         weth.claim();
