@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>StreamDCA: A standing order that buys more when the price falls, settled inside other people's swaps</title>
-<meta name="description" content="A standing order that buys more when the price falls, settled inside other people's swaps.">
+<title>StreamDCA: Uniswap v4 hook for value-averaging buy orders, no keeper bot</title>
+<meta name="description" content="StreamDCA is an unaudited Uniswap v4 hook that runs value-averaging buy orders: each period it buys the shortfall to a growing target, settled inside other people's swaps instead of by a keeper bot.">
 <link rel="canonical" href="https://stream-dca.pages.dev/">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#07080b">
@@ -12,20 +12,20 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="StreamDCA">
 <meta property="og:title" content="StreamDCA">
-<meta property="og:description" content="A standing order that buys more when the price falls, settled inside other people's swaps.">
+<meta property="og:description" content="StreamDCA is an unaudited Uniswap v4 hook that runs value-averaging buy orders: each period it buys the shortfall to a growing target, settled inside other people's swaps instead of by a keeper bot.">
 <meta property="og:url" content="https://stream-dca.pages.dev/">
 <meta property="og:image" content="https://stream-dca.pages.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="StreamDCA">
-<meta name="twitter:description" content="A standing order that buys more when the price falls, settled inside other people's swaps.">
+<meta name="twitter:description" content="StreamDCA is an unaudited Uniswap v4 hook that runs value-averaging buy orders: each period it buys the shortfall to a growing target, settled inside other people's swaps instead of by a keeper bot.">
 <meta name="twitter:image" content="https://stream-dca.pages.dev/og.png">
 
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="alternate" type="text/plain" title="For language models" href="/llms.txt">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"StreamDCA","description":"A standing order that buys more when the price falls, settled inside other people's swaps.","url":"https://stream-dca.pages.dev","codeRepository":"https://github.com/nirholas/stream-dca","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"order-types, dca, value-averaging, keeper-free, no-admin","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"StreamDCA","description":"StreamDCA is an unaudited Uniswap v4 hook that runs value-averaging buy orders: each period it buys the shortfall to a growing target, settled inside other people's swaps instead of by a keeper bot.","url":"https://stream-dca.pages.dev","codeRepository":"https://github.com/nirholas/stream-dca","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"order-types, dca, value-averaging, keeper-free, no-admin","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -72,37 +72,50 @@
 
   <section class="shell">
     <h2 id="how">How it works</h2>
-      <p>Every on-chain recurring buy built so far spends a fixed amount per period. That is dollar-cost averaging, and it is popular because it is easy to explain rather than because it is good: it spends the same money whether the asset just halved or just doubled, which is to say it treats the two identically and buys the most units in exactly the periods that matter least. The strategy that fixes this is older than crypto.</p>
-      <p>Value averaging, described by Michael Edleson in 1988, commits to growing the *position* by a fixed amount each period rather than spending a fixed amount. If the price fell, the position is behind its target and the period buys more; if it rose, the position is ahead and the period buys less or nothing. It beats dollar-cost averaging on essentially every historical series, and it has not been built on-chain because it needs a price at every period and a recomputation per participant, which is exactly the shape of thing a keeper bot is bad at and a hook is good at.</p>
+      <p>Dollar-cost averaging spends a fixed amount per period. It is easy to explain, but it spends the same money whether the asset just halved or just doubled.</p>
+      <p>Value averaging commits to growing the *position* by a fixed amount each period rather than spending a fixed amount. If the price fell, the position is behind its target and the period buys more; if it rose, the position is ahead and the period buys less or nothing. It needs a price at every period and a recomputation per participant, which is awkward for a keeper bot and natural for a hook that already runs inside every swap.</p>
       <p>A stream here names a budget, a period, and how much value the position should gain each period. Nothing runs on a schedule: due streams are settled inside the next swap anybody makes on the pool, in one batched trade per direction, priced by the pool itself. That batching is what makes it affordable, and it is also what makes it fair, since every stream due in the same block gets the same price rather than a queue position.</p>
       <p>The reference price is the pool's own. That is deliberate and it is the sharp edge: a manipulated pool price makes a stream buy the wrong amount, so this belongs on pools deep enough that moving them costs more than the streams behind them are worth.</p>
 
     <div class="callout callout--prior"><h3>Prior art</h3><p>TWAMM, both the original paper and the v4 hooks implementing it, splits a large order over time at a constant rate. Mean Finance and the DCA protocols run keeper bots on fixed-size periodic buys. Sablier and Superfluid stream tokens without trading them.</p>
-      <p>Value averaging itself is a 1988 equity strategy with no on-chain implementation. Making the per-period amount a function of how far the position is from its target value, priced by the pool and settled in batches inside unrelated swaps, is the contribution here.</p></div>
-    <div class="callout callout--warn"><h3>Where it does not help</h3><p>The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls `poke`, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, so a pool with more due streams than the cap catches up over several swaps rather than all at once.</p>
+      <p> Making the per-period amount a function of how far the position is from its target value, priced by the pool and settled in batches inside unrelated swaps, is the contribution here.</p></div>
+    <div class="callout callout--warn"><h3>Where it does not help</h3><p>The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls <code>poke</code>, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, both the streams settled and the streams looked at, so a pool with more due streams than the cap, or a long list of idle ones, catches up over several swaps rather than all at once.</p>
       <p>A stream can also finish under budget, since a position that keeps running ahead of target never spends the rest.</p></div>
 
     <h2 id="using">Using it</h2>
     <p>
-      Uniswap v4 removed <code>hookData</code> from <code>initialize</code>, so per-pool parameters arrive out of band.
-      Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards,
-      including you.
+      The hook has no per-pool configuration. Deploy it (the constructor takes only the <code>PoolManager</code>),
+      initialize a pool whose key names it, then anyone can open streams on that pool. The hook holds each stream's
+      unspent budget and, as ERC-6909 claims, what it bought, until the owner calls <code>close</code>.
     </p>
-    <pre><code>poolManager.initialize(key, startingSqrtPriceX96);</code></pre>
-    
+    <pre><code>IERC20(token0).approve(address(hook), 20e18);
+// spend currency0, up to 20, aiming to gain 1 of value per day for 10 days
+uint256 id = hook.open(key, true, 20e18, 1e18, 1 days, 10);
 
-    <h3>Parameters</h3>
-    <p>This hook takes no per-pool configuration.</p>
+hook.spendDue(key, id);   // what the next execution would spend
+hook.poke(key);           // settle due streams without a swap
+hook.close(key, id);      // owner only: refund and payout</code></pre>
+
+    <h3>Parameters of <code>open</code></h3>
+    <table>
+      <thead><tr><th>Argument</th><th>Meaning</th><th>Limits</th></tr></thead>
+      <tbody>
+        <tr><td><code>zeroForOne</code></td><td>Spend currency0 to acquire currency1, or the reverse</td><td>None</td></tr>
+        <tr><td><code>budget</code></td><td>The most the stream will ever spend</td><td>Not zero, else <code>InvalidStream</code></td></tr>
+        <tr><td><code>targetPerPeriod</code></td><td>How much the position's value should gain each period, in the spent currency</td><td>Not zero, else <code>InvalidStream</code></td></tr>
+        <tr><td><code>periodLength</code></td><td>Seconds per period</td><td>Not zero, else <code>InvalidStream</code></td></tr>
+        <tr><td><code>periods</code></td><td>How many periods the stream runs</td><td>Not zero, else <code>InvalidStream</code></td></tr>
+      </tbody>
+    </table>
 
     <h3>From TypeScript</h3>
-    <pre><code>npm i @hookforge/sdk
-
+    <pre><code>// @hookforge/sdk is not on npm yet: build it from a clone of the HookForge repository
 import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
 
 const hook = getHook("stream-dca");
 const key  = poolKeyFor({
   hook: hookAddress("stream-dca", 8453),   // Base
-  currencyA: USDC, currencyB: WETH,
+  currencyA: TOKEN_A, currencyB: TOKEN_B,
   tickSpacing: 60,
 });</code></pre>
 
