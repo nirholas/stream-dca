@@ -374,7 +374,10 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
             Stream storage s = streamOf[id][d.index];
 
             // A partial fill is shared in the same proportion as a full one, so nobody is filled ahead of anybody.
-            uint256 share = FullMath.mulDiv(d.spend, spent, total);
+            // The charge rounds up: the hook has already paid `spent` to the pool, and rounding down would
+            // leave the streams' budgets claiming a few wei the hook no longer holds. Since spent <= total,
+            // the rounded-up share never exceeds what the stream put in.
+            uint256 share = FullMath.mulDivRoundingUp(d.spend, spent, total);
             uint256 out = i == len - 1 ? received - distributed : FullMath.mulDiv(d.spend, received, total);
             distributed += out;
 
@@ -398,6 +401,13 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
     {
         Currency spend = zeroForOne ? key.currency0 : key.currency1;
         Currency acquire = zeroForOne ? key.currency1 : key.currency0;
+        uint160 limit = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1;
+
+        // A price already at the limit cannot move further this way, and the PoolManager reverts a swap that asks it
+        // to. Settlement runs inside every swap's beforeSwap, so that revert would freeze the pool, including the
+        // trade that would bring the price back. The batch waits instead: nothing is charged and its periods stay due.
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(key.toId());
+        if (zeroForOne ? sqrtPriceX96 <= limit : sqrtPriceX96 >= limit) return (0, 0);
 
         _settling = true;
         BalanceDelta delta = poolManager.swap(
@@ -405,7 +415,7 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
             SwapParams({
                 zeroForOne: zeroForOne,
                 amountSpecified: -amount.toInt256(),
-                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+                sqrtPriceLimitX96: limit
             }),
             ""
         );
@@ -413,15 +423,19 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
 
         int128 spendDelta = zeroForOne ? delta.amount0() : delta.amount1();
         int128 acquireDelta = zeroForOne ? delta.amount1() : delta.amount0();
-        if (spendDelta >= 0 || acquireDelta <= 0) return (0, 0);
 
-        spent = int256(-spendDelta).toUint256();
-        received = int256(acquireDelta).toUint256();
-
-        poolManager.sync(spend);
-        IERC20(Currency.unwrap(spend)).safeTransfer(address(poolManager), spent);
-        poolManager.settle();
-        poolManager.mint(address(this), acquire.toId(), received);
+        // Each side is settled on its own. A dust batch can take its input and round its output to zero, and that
+        // input is still owed: skipping it would leave the unlock unsettled and revert every swap on the pool.
+        if (spendDelta < 0) {
+            spent = int256(-spendDelta).toUint256();
+            poolManager.sync(spend);
+            IERC20(Currency.unwrap(spend)).safeTransfer(address(poolManager), spent);
+            poolManager.settle();
+        }
+        if (acquireDelta > 0) {
+            received = int256(acquireDelta).toUint256();
+            poolManager.mint(address(this), acquire.toId(), received);
+        }
     }
 
     /**
