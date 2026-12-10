@@ -1,24 +1,30 @@
 # StreamDCA
 
-<!-- three.ws:badges -->
-[![GitHub stars](https://img.shields.io/github/stars/nirholas/stream-dca?style=flat&logo=github)](https://github.com/nirholas/stream-dca/stargazers) [![License](https://img.shields.io/github/license/nirholas/stream-dca?style=flat)](https://github.com/nirholas/stream-dca/blob/HEAD/LICENSE) [![Last commit](https://img.shields.io/github/last-commit/nirholas/stream-dca?style=flat)](https://github.com/nirholas/stream-dca/commits) [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat)](https://github.com/nirholas/stream-dca/pulls) [![AI agent friendly](https://img.shields.io/badge/AI%20agents-AGENTS.md%20%2B%20llms.txt-6d5dfc?style=flat)](https://github.com/nirholas/stream-dca/blob/HEAD/AGENTS.md)
-<!-- /three.ws:badges -->
-
-
-**A standing order that buys more when the price falls, settled inside other people's swaps.**
-
-A production Uniswap v4 hook. It holds no funds and takes no fee for itself. No owner, no pause switch, no upgrade path.
+StreamDCA is a Uniswap v4 hook (Solidity, Foundry) that runs value-averaging buy orders on a pool. A stream names a budget, a period and how much the position's value should gain each period, and each due period it buys the shortfall at the pool's own price: more after a price fall, less or nothing after a rise. Due streams settle inside other people's swaps (or via `poke`), so no keeper bot is needed. **Unaudited.**
 
 - **Site:** https://stream-dca.pages.dev
 - **Catalogue:** https://hookforge.pages.dev
 - **Contract:** [`src/hooks/StreamDCAHook.sol`](src/hooks/StreamDCAHook.sol)
 - **Licence:** Apache-2.0
 
+## What it does
+
+| | |
+|---|---|
+| Callbacks | `beforeSwap` only (address mask `0x80`). It returns a zero delta and does not change the swap it runs ahead of. |
+| Stream | `open(key, zeroForOne, budget, targetPerPeriod, periodLength, periods)`. The budget is pulled from the caller at once. |
+| Each due period | Target value is `targetPerPeriod x periods elapsed`. The buy is the target minus the value of what the stream already holds, at the pool's current price, capped by the budget left. A position ahead of target buys nothing and still advances. |
+| When it runs | Inside the next swap on the pool, or when anyone calls `poke(key)`. At most `MAX_PER_SWAP` (8) streams settle and `MAX_SCAN` (32) are looked at per pass. |
+| Batching | Streams due together in one direction trade as one swap and split the result in proportion to what each put in, so they share one price. |
+| Where the funds sit | The hook holds the unspent budget as ERC-20 and the bought currency as ERC-6909 claims on the `PoolManager` until the owner calls `close`. |
+| Pools served | Any pool whose key names the hook. Streams are stored per `PoolId`. |
+| Admin | No owner, no pause switch, no upgrade path, no fee. The only constructor argument is the `PoolManager`. |
+
 ## How it works
 
-Every on-chain recurring buy built so far spends a fixed amount per period. That is dollar-cost averaging, and it is popular because it is easy to explain rather than because it is good: it spends the same money whether the asset just halved or just doubled, which is to say it treats the two identically and buys the most units in exactly the periods that matter least. The strategy that fixes this is older than crypto.
+Dollar-cost averaging spends a fixed amount per period. It is easy to explain, but it spends the same money whether the asset just halved or just doubled.
 
-Value averaging, described by Michael Edleson in 1988, commits to growing the *position* by a fixed amount each period rather than spending a fixed amount. If the price fell, the position is behind its target and the period buys more; if it rose, the position is ahead and the period buys less or nothing. It beats dollar-cost averaging on essentially every historical series, and it has not been built on-chain because it needs a price at every period and a recomputation per participant, which is exactly the shape of thing a keeper bot is bad at and a hook is good at.
+Value averaging commits to growing the *position* by a fixed amount each period rather than spending a fixed amount. If the price fell, the position is behind its target and the period buys more; if it rose, the position is ahead and the period buys less or nothing. It needs a price at every period and a recomputation per participant, which is awkward for a keeper bot and natural for a hook that already runs inside every swap.
 
 A stream here names a budget, a period, and how much value the position should gain each period. Nothing runs on a schedule: due streams are settled inside the next swap anybody makes on the pool, in one batched trade per direction, priced by the pool itself. That batching is what makes it affordable, and it is also what makes it fair, since every stream due in the same block gets the same price rather than a queue position.
 
@@ -26,26 +32,45 @@ The reference price is the pool's own. That is deliberate and it is the sharp ed
 
 ## Prior art
 
-TWAMM, both the original paper and the v4 hooks implementing it, splits a large order over time at a constant rate. Mean Finance and the DCA protocols run keeper bots on fixed-size periodic buys. Sablier and Superfluid stream tokens without trading them. Value averaging itself is a 1988 equity strategy with no on-chain implementation. Making the per-period amount a function of how far the position is from its target value, priced by the pool and settled in batches inside unrelated swaps, is the contribution here.
+TWAMM, both the original paper and the v4 hooks implementing it, splits a large order over time at a constant rate. Mean Finance and the DCA protocols run keeper bots on fixed-size periodic buys. Sablier and Superfluid stream tokens without trading them.  Making the per-period amount a function of how far the position is from its target value, priced by the pool and settled in batches inside unrelated swaps, is the contribution here.
 
 ## Where it does not help
 
-The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls `poke`, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, so a pool with more due streams than the cap catches up over several swaps rather than all at once. A stream can also finish under budget, since a position that keeps running ahead of target never spends the rest.
+The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls `poke`, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, both the streams settled and the streams looked at, so a pool with more due streams than the cap, or a long list of idle ones, catches up over several swaps rather than all at once. A stream can also finish under budget, since a position that keeps running ahead of target never spends the rest.
 
 ## Using it
 
-Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards, including you.
+The hook has no per-pool configuration: deploy it (the constructor takes only the `PoolManager`), initialize a pool whose key names it, then anyone can open streams on that pool. Open streams only on pools that name this hook. `open` does not check the key's hook, and a stream on any other pool never executes (`close` still refunds it).
 
 ```solidity
-// This hook needs no configuration.
+// Deployed at a CREATE2 address whose low bits are 0x80 (script/Deploy.s.sol mines the salt).
+StreamDCAHook hook = new StreamDCAHook{salt: salt}(poolManager);
 
+PoolKey memory key = PoolKey(currency0, currency1, 3000, 60, IHooks(address(hook)));
 poolManager.initialize(key, startingSqrtPriceX96);
+
+// Spend up to 20 of currency0, aiming for the position to gain 1 of value per day for 10 days.
+IERC20(token0).approve(address(hook), 20e18);
+uint256 id = hook.open(key, true, 20e18, 1e18, 1 days, 10);
+
+hook.periodsDue(key, id);   // periods owed right now
+hook.spendDue(key, id);     // what the next execution would spend, at the current pool price
+hook.poke(key);             // settle due streams without a swap (anyone may call)
+hook.close(key, id);        // owner only: refunds unspent budget and pays out what was bought
 ```
 
+### Parameters of `open`
 
-### Parameters
+| Argument | Meaning | Limits |
+|---|---|---|
+| `key` | The pool | Should name this hook |
+| `zeroForOne` | `true` spends currency0 to acquire currency1 | None |
+| `budget` | The most the stream will ever spend, in the spent currency | Not zero, else `InvalidStream` |
+| `targetPerPeriod` | How much the position's value should gain each period, in the spent currency | Not zero, else `InvalidStream` |
+| `periodLength` | Seconds per period | Not zero, else `InvalidStream` |
+| `periods` | How many periods the stream runs | Not zero, else `InvalidStream` |
 
-This hook takes no per-pool configuration.
+`close` works at any time, including mid-schedule. Only the stream's owner may call it (`NotYourStream`).
 
 ## What it reverts with
 
@@ -91,7 +116,7 @@ forge build
 forge test
 ```
 
-Foundry 1.7 or newer, Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage).
+Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage). Tested with Foundry 1.10.1.
 
 ## Deploy
 
@@ -107,34 +132,54 @@ Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain
 
 ## Status
 
-**Unaudited.** Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** Tested against a real `PoolManager` with 27 tests (including fuzz tests that a stream never overspends and that everything bought is withdrawable). No third party has reviewed it. Read "where it does not help" above before putting money behind it.
 
 Not affiliated with Uniswap Labs.
 
-## Star History
+## FAQ
 
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/stream-dca&type=Date)](https://www.star-history.com/#nirholas/stream-dca&Date)
+### What does StreamDCA do?
+
+It runs standing buy orders that grow a position by a fixed value each period instead of spending a fixed amount. If the price fell the position is behind its target, so the period buys more. If the price rose it buys less, or nothing.
+
+### How is the amount for each period decided?
+
+`target = targetPerPeriod x periods elapsed`, `holding = what the stream bought, valued at the pool's current price`, and the buy is `target - holding`, capped by the budget left. `spendDue(key, id)` returns it for the current price.
+
+### How is it different from dollar-cost averaging?
+
+Dollar-cost averaging spends the same amount every period. A stream spends whatever closes the gap to its target, so the spend rises when the price falls and can be zero when the position is already ahead. The contract makes no claim about which strategy returns more.
+
+### Who executes the streams and who pays for it?
+
+Nobody has to run a bot. Due streams settle inside the next swap anyone makes on the pool, before that swap runs, and anyone can call `poke(key)` on a pool with no flow. The swapper's transaction carries the extra gas, which is why a swap settles at most 8 streams and looks at most 32.
+
+### Where is my money while a stream runs?
+
+The unspent budget sits in the hook as the ERC-20 you deposited. What the stream has bought is held as ERC-6909 claims on the `PoolManager`. `close` returns both in real tokens, and only the stream's owner can call it.
+
+### What is the main risk?
+
+The reference price is the pool's own price, so a pool that is cheap to move can make a stream buy the wrong amount. Use it on deep pools. A late period is executed at the price it is finally seen at, not the price it was due at, and a stream can finish under budget.
+
+### Can one deployment serve several pools?
+
+Yes. Streams are stored per `PoolId`, so any pool whose key names the hook can have streams.
+
+### Is it audited?
+
+No. Nobody outside this repository has reviewed it. Read the contract, "Where it does not help" above and `test/StreamDCAHook.t.sol` first.
+
+### How do I deploy it and run the tests?
+
+`forge test` runs the suite (27 tests passed with Foundry 1.10.1 on 2026-12-10). To deploy, set `PRIVATE_KEY` and run `forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast`. The script mines the CREATE2 salt for the `0x80` address bits. The constructor takes only the `PoolManager`.
 
 <!-- three.ws:growth -->
-## Support the project
-
-If stream-dca saves you time, **[star it on GitHub](https://github.com/nirholas/stream-dca)**. Stars are how other developers and AI agents find the repositories worth trusting, and they cost you one click.
-
-Know someone who would use it? [Post on X](https://twitter.com/intent/tweet?text=stream-dca%3A%20A%20standing%20order%20that%20buys%20more%20when%20the%20price%20falls%2C%20settled%20inside%20other%20people's%20swaps&url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fstream-dca) · [Share on Bluesky](https://bsky.app/intent/compose?text=stream-dca%3A%20A%20standing%20order%20that%20buys%20more%20when%20the%20price%20falls%2C%20settled%20inside%20other%20people's%20swaps%20https%3A%2F%2Fgithub.com%2Fnirholas%2Fstream-dca) · [Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fstream-dca) · [Submit to Hacker News](https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fgithub.com%2Fnirholas%2Fstream-dca&t=stream-dca%3A%20A%20standing%20order%20that%20buys%20more%20when%20the%20price%20falls%2C%20settled%20inside%20other%20people's%20swaps) · [Share on Reddit](https://www.reddit.com/submit?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fstream-dca&title=stream-dca%3A%20A%20standing%20order%20that%20buys%20more%20when%20the%20price%20falls%2C%20settled%20inside%20other%20people's%20swaps)
-
-## Built for AI agents too
-
-Coding agents and LLM tooling can read this repo directly: [AGENTS.md](./AGENTS.md), [llms.txt](./llms.txt), [llms-full.txt](./llms-full.txt). Point an agent at `https://github.com/nirholas/stream-dca` and it has the context it needs.
-
 ## More from the same author
 
 - [All repositories by nirholas](https://github.com/nirholas/nirholas#readme): the full catalog, grouped by topic
 - [three.ws](https://three.ws): the platform for 3D AI agents with Solana wallets, a skill marketplace and x402 payments
 - Questions or ideas: [open an issue](https://github.com/nirholas/stream-dca/issues) or [start a discussion](https://github.com/nirholas/stream-dca/discussions)
-
-## Contributors
-
-[![Contributors](https://contrib.rocks/image?repo=nirholas/stream-dca)](https://github.com/nirholas/stream-dca/graphs/contributors)
 
 <!-- /three.ws:growth -->
 

@@ -1,12 +1,13 @@
 # stream-dca
 
-> A standing order that buys more when the price falls, settled inside other people's swaps.
+> A Uniswap v4 hook (Solidity, Foundry) that runs value-averaging buy orders inside other people's swaps: each period it buys enough to lift a position to a growing target, so it buys more after a price fall and nothing after a rise. No keeper bot. Unaudited.
 
 stream-dca is an open-source repository by nirholas, part of the three.ws ecosystem.
 
 ## Docs
 
 - [README](https://github.com/nirholas/stream-dca/blob/HEAD/README.md): install, usage and reference
+- [FAQ](https://github.com/nirholas/stream-dca/blob/HEAD/README.md#faq)
 - [How it works](https://github.com/nirholas/stream-dca/blob/HEAD/README.md#how-it-works)
 - [Prior art](https://github.com/nirholas/stream-dca/blob/HEAD/README.md#prior-art)
 - [Where it does not help](https://github.com/nirholas/stream-dca/blob/HEAD/README.md#where-it-does-not-help)
