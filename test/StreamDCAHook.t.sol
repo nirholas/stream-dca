@@ -316,6 +316,45 @@ contract StreamDCAHookTest is ForgeTest {
         }
     }
 
+    /// @dev Streams that are not due still cost a read each time a swap scans them, and nothing stops a stranger
+    /// opening thousands of them. A swap's gas must therefore not grow with the number of streams on the pool.
+    function test_aSwapDoesNotScanEveryStreamOnThePool() public {
+        uint256 cap = hook.MAX_SCAN();
+        _openIdle(cap);
+        uint256 gasAtCap = _swapGas();
+
+        _openIdle(cap * 8);
+        uint256 gasWithMany = _swapGas();
+
+        assertLt(gasWithMany, gasAtCap + gasAtCap / 4, "swap gas grew with the number of streams on the pool");
+    }
+
+    /// @dev A bounded scan must still reach every stream eventually, so a due stream past the cap is not starved.
+    function test_aDueStreamBeyondTheScanCapIsStillReached() public {
+        _openIdle(hook.MAX_SCAN() * 3);
+        uint256 due = _open(alice, true);
+        vm.warp(block.timestamp + PERIOD);
+
+        for (uint256 i = 0; i < 6 && _stream(due).periodsDone == 0; i++) {
+            hook.poke(poolKey);
+        }
+        assertGt(_stream(due).periodsDone, 0, "the cursor walked far enough to reach it");
+    }
+
+    function _openIdle(uint256 n) private {
+        vm.startPrank(alice);
+        for (uint256 i = 0; i < n; i++) {
+            hook.open(poolKey, true, 1e15, 1e14, 365 days, 1);
+        }
+        vm.stopPrank();
+    }
+
+    function _swapGas() private returns (uint256 used) {
+        uint256 start = gasleft();
+        swap(poolKey, false, -1e15, ZERO_BYTES);
+        used = start - gasleft();
+    }
+
     // --- invariants ---------------------------------------------------------
 
     /// @dev A stream can never spend more than it was funded with, however the price moves.

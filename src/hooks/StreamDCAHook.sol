@@ -47,7 +47,7 @@ import {ForgeHook} from "../base/ForgeHook.sol";
  * @custom:slug stream-dca
  * @custom:family Order types
  * @custom:prior-art TWAMM, both the original paper and the v4 hooks implementing it, splits a large order over time at a constant rate. Mean Finance and the DCA protocols run keeper bots on fixed-size periodic buys. Sablier and Superfluid stream tokens without trading them. Value averaging itself is a 1988 equity strategy with no on-chain implementation. Making the per-period amount a function of how far the position is from its target value, priced by the pool and settled in batches inside unrelated swaps, is the contribution here.
- * @custom:limitation The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls `poke`, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, so a pool with more due streams than the cap catches up over several swaps rather than all at once. A stream can also finish under budget, since a position that keeps running ahead of target never spends the rest.
+ * @custom:limitation The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls `poke`, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, both the streams settled and the streams looked at, so a pool with more due streams than the cap, or a long list of idle ones, catches up over several swaps rather than all at once. A stream can also finish under budget, since a position that keeps running ahead of target never spends the rest.
  * @custom:chains base,arbitrum,unichain,robinhood,ethereum,optimism,polygon,bnb
  */
 contract StreamDCAHook is ForgeHook, IUnlockCallback {
@@ -65,6 +65,15 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
      * function of how many strangers opened a stream, which is a denial of service dressed as a feature.
      */
     uint256 public constant MAX_PER_SWAP = 8;
+
+    /**
+     * @notice The most streams one swap will look at, due or not.
+     * @dev Bounding only the streams settled is not enough. Anyone can open streams that are not due for a long
+     * time, and the scan still reads each of them, so without this bound the gas of every swap on the pool would
+     * grow with the number of streams a stranger chose to open. The cursor carries the scan on from where it
+     * stopped, so every stream is still reached, just over more than one swap when the list is long.
+     */
+    uint256 public constant MAX_SCAN = 32;
 
     /// @notice A standing value-averaging order.
     struct Stream {
@@ -327,7 +336,7 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
 
         uint256 at = _cursor[id];
         uint256 scanned;
-        while (scanned < count && batch.zeroLen + batch.oneLen < MAX_PER_SWAP) {
+        while (scanned < count && scanned < MAX_SCAN && batch.zeroLen + batch.oneLen < MAX_PER_SWAP) {
             uint256 index = at % count;
             at++;
             scanned++;
