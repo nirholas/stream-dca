@@ -10,6 +10,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 
 import {StreamDCAHook} from "src/hooks/StreamDCAHook.sol";
 import {ForgeTest} from "./utils/ForgeTest.sol";
@@ -335,6 +337,47 @@ contract StreamDCAHookTest is ForgeTest {
         hook.poke(poolKey);
         assertEq(_stream(1).periodsDone, 1, "and the stream settles once the price leaves the limit");
         assertGt(_stream(1).acquired, 0, "with a real fill");
+    }
+
+    /// @dev Due streams settle inside a trader's swap, before it. A batch big enough to drain the liquidity in range
+    ///      used to push the price all the way to the swap limit, so the trader's own swap in the same direction then
+    ///      reverted with PriceLimitAlreadyExceeded: a revert the trader did nothing to cause and could not explain.
+    function test_settlementNeverRevertsATradersSwapInTheSameDirection() public {
+        vm.prank(alice);
+        hook.open(poolKey, true, 200e18, 150e18, PERIOD, PERIODS);
+        vm.warp(block.timestamp + PERIOD);
+
+        swap(poolKey, true, -1e18, ZERO_BYTES);
+
+        assertGt(_stream(0).acquired, 0, "the stream still filled inside the trader's swap");
+    }
+
+    /// @dev The trader's own price limit is the line settlement must stop short of. A batch capped by it fills what
+    ///      the price room allows, leaves the trader a price it can still trade from, and stays due so the next swap
+    ///      or poke carries on with the rest.
+    function test_settlementStopsShortOfTheTradersPriceLimit() public {
+        vm.prank(alice);
+        hook.open(poolKey, true, 200e18, 150e18, PERIOD, PERIODS);
+        vm.warp(block.timestamp + PERIOD);
+
+        uint160 limit = TickMath.getSqrtPriceAtTick(-6000);
+        swapRouter.swap(
+            poolKey,
+            SwapParams({zeroForOne: true, amountSpecified: -1e18, sqrtPriceLimitX96: limit}),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ZERO_BYTES
+        );
+
+        StreamDCAHook.Stream memory capped = _stream(0);
+        assertGt(capped.acquired, 0, "the stream filled up to the trader's limit");
+        assertEq(capped.periodsDone, 0, "a batch cut short by a trader's limit stays due");
+        (uint160 afterTrade,,,) = StateLibrary.getSlot0(manager, poolId);
+        assertGe(afterTrade, limit, "nothing traded past the trader's own limit");
+
+        hook.poke(poolKey);
+        StreamDCAHook.Stream memory caughtUp = _stream(0);
+        assertGt(caughtUp.acquired, capped.acquired, "the next poke carried on with the rest");
+        assertEq(caughtUp.periodsDone, 1, "and settled the period");
     }
 
     /// @dev Opening a stream is permissionless, so a stranger can open one so small that its batch swap

@@ -40,7 +40,7 @@ TWAMM, both the original paper and the v4 hooks implementing it, splits a large 
 
 ## Where it does not help
 
-The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls `poke`, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, both the streams settled and the streams looked at, so a pool with more due streams than the cap, or a long list of idle ones, catches up over several swaps rather than all at once. A stream can also finish under budget, since a position that keeps running ahead of target never spends the rest. A batch larger than the liquidity in range fills partially, and each stream is charged its share of what was actually spent; if that leaves the price pinned at the swap limit, streams due in that direction wait for the price to come back instead of trading.
+The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls `poke`, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, both the streams settled and the streams looked at, so a pool with more due streams than the cap, or a long list of idle ones, catches up over several swaps rather than all at once. A stream can also finish under budget, since a position that keeps running ahead of target never spends the rest. A batch larger than the liquidity in range fills partially, and each stream is charged its share of what was actually spent; if that leaves the price pinned at the swap limit, streams due in that direction wait for the price to come back instead of trading. Settlement never makes the swap that carries it revert: streams due in the swapper's own direction trade only up to one step short of the swapper's price limit, so the swap always has room to run. A batch cut short by that limit charges each stream its share of what filled and leaves the period due, so the next swap or `poke` buys the rest.
 
 ## Using it
 
@@ -136,7 +136,7 @@ Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain
 
 ## Status
 
-**Unaudited.** Tested against a real `PoolManager` with 30 tests (including fuzz tests that a stream never overspends and that everything bought is withdrawable) and a stateful invariant suite, `test/StreamDCAHook.invariant.t.sol`, which opens, closes and settles streams in both directions among outside trades and checks that the hook always holds every unspent budget, backs everything bought, pays each close exactly what was recorded, and never lets settlement freeze the pool. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** Tested against a real `PoolManager` with 32 tests (including fuzz tests that a stream never overspends and that everything bought is withdrawable) and a stateful invariant suite, `test/StreamDCAHook.invariant.t.sol`, which opens, closes and settles streams in both directions among outside trades and checks that the hook always holds every unspent budget, backs everything bought, pays each close exactly what was recorded, never lets settlement freeze the pool, and never lets settlement make a trader's swap revert, whatever price limit the trader set. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
 
 Not affiliated with Uniswap Labs.
 
@@ -156,7 +156,7 @@ Dollar-cost averaging spends the same amount every period. A stream spends whate
 
 ### Who executes the streams and who pays for it?
 
-Nobody has to run a bot. Due streams settle inside the next swap anyone makes on the pool, before that swap runs, and anyone can call `poke(key)` on a pool with no flow. The swapper's transaction carries the extra gas, which is why a swap settles at most 8 streams and looks at most 32.
+Nobody has to run a bot. Due streams settle inside the next swap anyone makes on the pool, before that swap runs, and anyone can call `poke(key)` on a pool with no flow. The swapper's transaction carries the extra gas, which is why a swap settles at most 8 streams and looks at most 32. Settlement cannot make the swap itself revert: streams buying in the swapper's direction stop short of the swapper's price limit and finish the period on a later swap or `poke`.
 
 ### Where is my money while a stream runs?
 
@@ -176,4 +176,4 @@ No. Nobody outside this repository has reviewed it. Read the contract, "Where it
 
 ### How do I deploy it and run the tests?
 
-`forge test` runs the suite (31 tests passed with Foundry 1.10.1 on 2026-12-10). To deploy, set `PRIVATE_KEY` and run `forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast`. The script mines the CREATE2 salt for the `0x80` address bits. The constructor takes only the `PoolManager`.
+`forge test` runs the suite (33 tests passed with Foundry 1.10.1 on 2026-12-10). To deploy, set `PRIVATE_KEY` and run `forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast`. The script mines the CREATE2 salt for the `0x80` address bits. The constructor takes only the `PoolManager`.

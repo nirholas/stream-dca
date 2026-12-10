@@ -14,7 +14,7 @@ A Uniswap v4 hook (Solidity, Foundry) that runs value-averaging buy orders insid
 ## Repository layout
 
 - `src/hooks/StreamDCAHook.sol`: the hook. `src/base/ForgeHook.sol`: base with metadata and the `PoolManager` check.
-- `test/`: `StreamDCAHook.t.sol` (30 tests, including fuzz), `StreamDCAHook.invariant.t.sol` (stateful invariants: budgets held, purchases backed, exact closes, settlement never freezes the pool), `utils/ForgeTest.sol`.
+- `test/`: `StreamDCAHook.t.sol` (32 tests, including fuzz), `StreamDCAHook.invariant.t.sol` (stateful invariants: budgets held, purchases backed, exact closes, settlement never freezes the pool, settlement never makes a trader's swap revert), `utils/ForgeTest.sol`.
 - `script/Deploy.s.sol`: mines the CREATE2 salt and deploys (constructor takes only the `PoolManager`). `script/DeployLocal.s.sol`: local demo deploy.
 - `web/`: the site source. `node web/build.mjs` writes `web/dist`.
 - `docs/`: deploying and integrating notes. `hook.json`: the manifest `specURI()` points at.
@@ -34,7 +34,7 @@ No npm install is needed. Foundry is required for the contracts; Node is only us
 | Task | Command |
 |---|---|
 | build contracts | `forge build` |
-| test (31 tests) | `forge test` |
+| test (33 tests) | `forge test` |
 | build the site | `node web/build.mjs` |
 
 Run `forge test` before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of skipping it.

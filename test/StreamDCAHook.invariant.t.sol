@@ -7,6 +7,7 @@ import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
 import {Pool} from "@uniswap/v4-core/src/libraries/Pool.sol";
@@ -38,6 +39,8 @@ contract StreamDCAHandler is Test {
     string public misPaidReason;
     /// @dev Set if settlement ever reverted, which would freeze every swap on the pool.
     bool public stuck;
+    /// @dev Set if a trade failed although its price limit was still ahead of the price when it was sent.
+    bool public traderReverted;
 
     constructor(StreamDCAHook hook_, IPoolManager manager_, PoolSwapTest router_, PoolKey memory key_) {
         hook = hook_;
@@ -104,22 +107,35 @@ contract StreamDCAHandler is Test {
     }
 
     function trade(bool zeroForOne, uint256 amount) external {
+        _trade(zeroForOne, amount, zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1);
+    }
+
+    /// @dev A trader with a price limit of their own, anywhere between the current price and the end of the range.
+    function tradeWithLimit(bool zeroForOne, uint256 amount, uint256 limitSeed) external {
+        (uint160 price,,,) = StateLibrary.getSlot0(manager, id);
+        uint256 lo = zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : uint256(price) + 1;
+        uint256 hi = zeroForOne ? uint256(price) - 1 : TickMath.MAX_SQRT_PRICE - 1;
+        if (lo > hi) return;
+        _trade(zeroForOne, amount, uint160(bound(limitSeed, lo, hi)));
+    }
+
+    /// @dev A trade whose limit the price had not reached before it was sent must go through. The only refusal
+    ///      allowed is the PoolManager's own, for a limit the price already sat at before any stream settled.
+    function _trade(bool zeroForOne, uint256 amount, uint160 limit) internal {
         amount = bound(amount, 1e12, 60e18);
+        (uint160 before,,,) = StateLibrary.getSlot0(manager, id);
+        bool alreadyAtLimit = zeroForOne ? before <= limit : before >= limit;
         try router.swap(
             key,
-            SwapParams({
-                zeroForOne: zeroForOne,
-                amountSpecified: -int256(amount),
-                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
-            }),
+            SwapParams({zeroForOne: zeroForOne, amountSpecified: -int256(amount), sqrtPriceLimitX96: limit}),
             PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
             ""
         ) {}
         catch (bytes memory reason) {
-            // The PoolManager refuses a trade toward a price already at its limit, hook or no hook, and the
-            // streams settled ahead of this trade may have just drained the range. A failure inside the hook
-            // reaches here wrapped, never as this bare error.
-            if (bytes4(reason) != Pool.PriceLimitAlreadyExceeded.selector) stuck = true;
+            if (!alreadyAtLimit || bytes4(reason) != Pool.PriceLimitAlreadyExceeded.selector) {
+                stuck = true;
+                traderReverted = !alreadyAtLimit;
+            }
         }
     }
 
@@ -212,5 +228,11 @@ contract StreamDCAHookInvariantTest is ForgeTest {
     ///         after a batch drains the liquidity in range and pins the price at its limit.
     function invariant_settlementNeverFreezesThePool() public view {
         assertFalse(handler.stuck(), "a poke or an ordinary trade reverted");
+    }
+
+    /// @notice Settling streams inside a trader's swap never makes that swap revert: whatever the trader's price
+    ///         limit, settlement stops short of it, so a trade that could go through before settlement still does.
+    function invariant_settlementNeverRevertsATradersSwap() public view {
+        assertFalse(handler.traderReverted(), "stream settlement made a trader's swap revert");
     }
 }
